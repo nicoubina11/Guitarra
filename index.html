@@ -238,6 +238,14 @@ ol.routine b{font:800 15px var(--display); color:var(--accent); font-variant-num
   .fb{min-width:760px}
 }
 
+.countdown{position:fixed; inset:0; z-index:70; display:grid; place-content:center; justify-items:center; gap:6px; pointer-events:none; background:radial-gradient(circle at center, #0A0D13CC 0%, #0A0D1366 45%, transparent 70%)}
+.countdown b{font:800 clamp(110px,24vw,190px)/1 var(--display); color:var(--accent); text-shadow:0 10px 40px #000; animation:pop .35s ease}
+.countdown span{font:800 20px var(--display); color:var(--ink); letter-spacing:.02em}
+.countdown.go b{color:var(--third)}
+@keyframes pop{from{transform:scale(.6); opacity:.2}}
+.exscore{display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 12px; border-radius:12px; background:var(--raise); border:2px solid transparent; transition:border-color .2s}
+.exscore.good{border-color:var(--third)} .exscore.bad{border-color:var(--root)}
+.exscore .hit{font-size:14px; padding:5px 10px}
 .toast{position:fixed; left:50%; bottom:calc(96px + var(--safe-b)); transform:translateX(-50%); z-index:60; background:var(--ink); color:var(--bg); font:700 14px var(--body); padding:12px 18px; border-radius:14px; box-shadow:0 10px 30px #0008; max-width:calc(100% - 32px); text-align:center; animation:up .2s ease}
 @media (prefers-reduced-motion:reduce){ *{animation:none!important; transition:none!important} }
 </style>
@@ -342,6 +350,7 @@ ol.routine b{font:800 15px var(--display); color:var(--accent); font-variant-num
       <div class="controls">
         <label>Compás <select id="meterSel"><option value="2">2/4</option><option value="3">3/4</option><option value="4" selected>4/4</option><option value="6">6/8</option></select></label>
         <label>Subdivisión <select id="subSel"><option value="1">Negras</option><option value="2" selected>Corcheas</option><option value="3">Tresillos</option><option value="4">Semicorcheas</option></select></label>
+        <label>Cuenta previa <select id="countSel"><option value="0">Sin cuenta</option><option value="1" selected>1 compás</option><option value="2">2 compases</option></select></label>
         <label><input type="checkbox" id="clickOn" checked> Click en subdivisiones</label>
         <button type="button" class="ghostbtn" id="tap">Tap tempo</button>
         <button type="button" class="play" id="mPlay"><i></i>Metrónomo</button>
@@ -362,9 +371,11 @@ ol.routine b{font:800 15px var(--display); color:var(--accent); font-variant-num
           <label id="exPermWrap">Dedos <select id="exPerm"></select></label>
           <label id="exFretWrap">Traste <input type="number" id="exFret" min="1" max="15" value="5" style="width:70px"></label>
           <label><input type="checkbox" id="exSound" checked> Sonar notas</label>
+          <label><input type="checkbox" id="exListen"> Escuchar y corregir</label>
         </div>
         <div class="controls"><label><input type="checkbox" id="trainer"> Subir 4 BPM cada 4 compases hasta</label><input type="number" id="trainerMax" value="140" min="40" max="240" style="width:76px" aria-label="Tempo máximo"></div>
         <p class="hint" id="exDesc"></p>
+        <div class="exscore" id="exScore"><span class="hint">Activá “Escuchar y corregir” para que el micrófono marque aciertos y errores. Los errores se cuentan recién después del “¡Ya!”.</span></div>
       </div>
     </div>
     <div class="neck"><div class="board" id="exBoard"></div><div class="neckbar"><span>Tablatura</span><span id="exCount"></span></div></div>
@@ -404,6 +415,7 @@ ol.routine b{font:800 15px var(--display); color:var(--accent); font-variant-num
   </div>
 </div>
 <div class="toast" id="toast" hidden></div>
+<div class="countdown" id="countdown" hidden aria-live="assertive"><b id="cdBig">4</b><span id="cdSmall">Preparate…</span></div>
 <script>
 // ===== Teoría musical =====
 const PCS_SHARP = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];
@@ -1006,7 +1018,7 @@ const RHYTHMS = [
   {name:'Shuffle', beats:4, sub:3, slots:'D-UD-UD-UD-U', desc:'Tresillos con el del medio en silencio: feel de blues y swing.'},
   {name:'6/8', beats:6, sub:1, slots:'D-DUDU', accents:[0,3], desc:'Compás de 6/8 con acentos en 1 y 4: baladas lentas.'},
 ];
-const M = { on:false, bpm:S.bpm, beats:4, sub:2, accents:null, next:0, tick:0, timer:null, listeners:[], q:[] };
+const M = { countTicks:0, on:false, bpm:S.bpm, beats:4, sub:2, accents:null, next:0, tick:0, timer:null, listeners:[], q:[] };
 function mBeats(){ return M.beats; }
 function clickAt(t, accent, main){
   const ac = ctx(); if (!ac) return; const o = ac.createOscillator(), g = ac.createGain();
@@ -1018,9 +1030,12 @@ function scheduler(){
   while (M.next < ac.currentTime + 0.12){
     const perBar = M.beats*M.sub, pos = M.tick % perBar, main = pos % M.sub === 0, beat = Math.floor(pos/M.sub);
     const accent = M.accents ? M.accents.includes(pos) : pos===0;
-    if ($('#clickOn').checked || main) clickAt(M.next, accent && main || (M.accents && accent), main);
-    M.q.push({t:M.next, tick:M.tick, pos, beat, main});
-    M.listeners.forEach(fn=> fn.schedule && fn.schedule(M.tick, M.next));
+    const counting = M.tick < M.countTicks, exTick = M.tick - M.countTicks;
+    if (counting) { if (main) clickAt(M.next, true, true); }
+    else if ($('#clickOn').checked || main) clickAt(M.next, accent && main || (M.accents && accent), main);
+    const left = counting ? Math.ceil((M.countTicks - M.tick) / M.sub) : 0;
+    M.q.push({t:M.next, tick:exTick, pos, beat, main, counting, left});
+    if (!counting) M.listeners.forEach(fn=> fn.schedule && fn.schedule(exTick, M.next));
     M.next += spt; M.tick++;
   }
 }
@@ -1029,12 +1044,20 @@ function drawLoop(){
   while (M.q.length && M.q[0].t <= ac.currentTime){
     const ev = M.q.shift();
     $$('#beats i').forEach((el,i)=> el.classList.toggle('on', i===ev.beat));
+    if (ev.counting) { if (ev.main) showCount(String(ev.left), 'Preparate…'); continue; }
+    if (ev.tick===0 && M.countTicks>0) showGo();
     M.listeners.forEach(fn=> fn.visual && fn.visual(ev));
   }
   requestAnimationFrame(drawLoop);
 }
-function mStart(){ const ac = ctx(); if (!ac) return; if (M.on) return; M.on=true; M.tick=0; M.q=[]; M.next = ac.currentTime+0.08; M.timer=setInterval(scheduler,25); scheduler(); drawLoop(); setPlay($('#mPlay'), true, 'Metrónomo'); }
-function mStop(){ M.on=false; clearInterval(M.timer); setPlay($('#mPlay'), false, 'Metrónomo'); $$('#beats i').forEach(el=>el.classList.remove('on')); M.listeners.forEach(fn=>fn.stop&&fn.stop()); M.listeners=[]; updateExButtons(); }
+// Cartel grande de cuenta previa
+let goT;
+function showCount(big, small){ const el = $('#countdown'); el.hidden = false; el.classList.remove('go'); $('#cdBig').textContent = big; $('#cdSmall').textContent = small; clearTimeout(goT); }
+function showGo(){ const el = $('#countdown'); el.hidden = false; el.classList.add('go'); $('#cdBig').textContent = '¡Ya!'; $('#cdSmall').textContent = 'Empieza el ejercicio'; clearTimeout(goT); goT = setTimeout(()=>{ el.hidden = true; }, 900); }
+function hideCount(){ clearTimeout(goT); $('#countdown').hidden = true; }
+function countBars(){ return +($('#countSel') ? $('#countSel').value : 1); }
+function mStart(withCount){ const ac = ctx(); if (!ac) return; if (M.on) return; M.countTicks = withCount ? countBars()*M.beats*M.sub : 0; M.on=true; M.tick=0; M.q=[]; M.next = ac.currentTime+0.08; M.timer=setInterval(scheduler,25); scheduler(); drawLoop(); setPlay($('#mPlay'), true, 'Metrónomo'); }
+function mStop(){ M.on=false; clearInterval(M.timer); hideCount(); setPlay($('#mPlay'), false, 'Metrónomo'); $$('#beats i').forEach(el=>el.classList.remove('on')); M.listeners.forEach(fn=>fn.stop&&fn.stop()); M.listeners=[]; updateExButtons(); }
 function setBpm(v){ M.bpm = Math.max(30, Math.min(240, Math.round(v))); S.bpm=M.bpm; store.set('bpm',M.bpm); $('#bpmVal').textContent = M.bpm; $('#bpm').value = M.bpm; }
 function setMeter(beats, sub, accents){ M.beats=beats; M.sub=sub; M.accents=accents||null; $('#beats').innerHTML = '<i></i>'.repeat(beats); $('#meterSel').value = beats===6?'6':String(beats); $('#subSel').value = String(sub); }
 let taps = [];
@@ -1068,7 +1091,7 @@ function startRhythm(){
   setMeter(r.beats, r.sub, r.accents ? r.accents : (r.beats===6?[0,3]:null));
   M.listeners = [{ visual(ev){ $$('#rhythmGrid .slot').forEach(el=> el.classList.toggle('now', +el.dataset.i === ev.pos)); },
                    stop(){ $$('#rhythmGrid .slot').forEach(el=>el.classList.remove('now')); } , id:'rhythm'}];
-  mStart(); updateExButtons();
+  mStart(true); updateExButtons();
 }
 
 // ===== Ejercicios: digitación =====
@@ -1138,9 +1161,31 @@ function startFinger(){
   M.listeners = [{ id:'finger',
     schedule(tick, t){ const n = exState.notes[tick % exState.notes.length]; if ($('#exSound').checked) playMidi(n.midi, t, 0.55);
       const perBar = M.beats*M.sub; if (trainer && tick>0 && tick % perBar === 0){ bars++; if (bars % every === 0 && M.bpm < target) setBpm(M.bpm+step); } },
-    visual(ev){ exState.cur = ev.tick % exState.notes.length; drawFinger(); },
-    stop(){ exState.cur=-1; drawFinger(); } }];
-  mStart(); updateExButtons();
+    visual(ev){ exState.cur = ev.tick % exState.notes.length; exState.abs = ev.tick; if (EXL.on) exJudgeMisses(); drawFinger(); },
+    stop(){ exState.cur=-1; drawFinger(); if (EXL.on) exEndListen(); } }];
+  if ($('#exListen').checked) exStartListen(); else EXL.on = false;
+  mStart(true); updateExButtons();
+}
+// Corrección en vivo de la digitación: cada nota esperada se da por buena si suena cerca de su tiempo
+const EXL = { on:false, hit:0, miss:0, judged:new Map() };
+async function exStartListen(){
+  EXL.on = true; EXL.hit = 0; EXL.miss = 0; EXL.judged = new Map(); exState.abs = -1; renderExScore();
+  EXL.ownMic = !L.on; if (!L.on) await micStart();
+  if (!L.on){ EXL.on = false; $('#exScore').innerHTML = '<span class="hint">No pude abrir el micrófono. Abrí la app desde Safari y permití el micrófono.</span>'; }
+}
+function exEndListen(){ EXL.on = false; if (EXL.ownMic && L.on) micStop(); EXL.ownMic = false; const tot = EXL.hit+EXL.miss; if (tot) $('#exScore').innerHTML += ` <span class="hint">· terminado</span>`; }
+function exNoteAt(abs){ return exState.notes[((abs % exState.notes.length)+exState.notes.length) % exState.notes.length]; }
+function exHeard(midi){
+  if (!EXL.on || exState.abs < 0) return false;
+  for (const d of [0,-1,1]){ const a = exState.abs + d; if (a < 0 || EXL.judged.has(a)) continue;
+    const n = exNoteAt(a); if (midi===n.midi || Math.abs(midi-n.midi)===12){ EXL.judged.set(a,true); EXL.hit++; renderExScore(true); return true; } }
+  renderExScore(false); return true;
+}
+function exJudgeMisses(){ const a = exState.abs - 2; if (a >= 0 && !EXL.judged.has(a)){ EXL.judged.set(a,false); EXL.miss++; renderExScore(); } }
+function renderExScore(flashOk){
+  const tot = EXL.hit + EXL.miss, pct = tot ? Math.round(EXL.hit/tot*100) : 0;
+  $('#exScore').innerHTML = `<span class="hit ok">✓ ${EXL.hit}</span><span class="hit no">✗ ${EXL.miss}</span><b class="big">${tot?pct+'%':'–'}</b>`;
+  if (flashOk!==undefined){ const el = $('#exScore'); el.classList.remove('good','bad'); void el.offsetWidth; el.classList.add(flashOk?'good':'bad'); }
 }
 function setPlay(el, on, label){ el.innerHTML = `<i></i>${on?'Parar':label}`; el.classList.toggle('stop', on); }
 function updateExButtons(){
@@ -1176,9 +1221,9 @@ async function micStart(){
   const src = ac.createMediaStreamSource(L.stream); L.analyser = ac.createAnalyser(); L.analyser.fftSize = 4096;
   src.connect(L.analyser); L.buf = new Float32Array(L.analyser.fftSize); L.on = true;
   setPlay($('#micBtn'), true, ''); $('#micFail').hidden = true;
-  listenLoop();
+  listenLoop(); if (!EXL.on) armPractice();
 }
-function micStop(){ L.on=false; cancelAnimationFrame(L.raf); if (L.stream) L.stream.getTracks().forEach(t=>t.stop()); L.stream=null; setPlay($('#micBtn'), false, 'Escuchar en vivo'); }
+function micStop(){ armT.forEach(clearTimeout); L.armed=false; hideCount(); L.on=false; cancelAnimationFrame(L.raf); if (L.stream) L.stream.getTracks().forEach(t=>t.stop()); L.stream=null; setPlay($('#micBtn'), false, 'Escuchar en vivo'); }
 function micFail(msg){ $('#micFail').hidden = false; $('#micFailMsg').textContent = msg; }
 function listenLoop(){
   if (!L.on) return;
@@ -1207,12 +1252,20 @@ function setMode(m){
   if (m==='arp'){ const v = chordVoicings(S.root, S.chord)[0] || {frets:[null,null,null,null,null,null]};
     const notes = v.frets.map((f,i)=> f===null?null:{s:5-i,f,midi:TUNING[5-i]+f}).filter(Boolean);
     L.seq = notes.concat(notes.slice(0,-1).reverse()); }
-  renderPractice();
+  renderPractice(); if ($('#t-escuchar') && !$('#t-escuchar').hidden) armPractice();
 }
 function nextFind(){ let pc; do { pc = Math.floor(Math.random()*12); } while (L.target && pc===L.target.pc); L.target = {pc}; }
+let armT = [];
+function armPractice(){
+  armT.forEach(clearTimeout); armT = []; L.armed = false;
+  if (L.mode==='free' || !L.on){ hideCount(); return; }
+  [3,2,1].forEach((n,i)=> armT.push(setTimeout(()=> showCount(String(n),'Preparate…'), i*1000)));
+  armT.push(setTimeout(()=>{ L.armed = true; showGo(); }, 3000));
+}
 function noteEvent(midi){
-  const log = $('#hits');
+  if (EXL.on){ exHeard(midi); return; }
   if (L.mode==='free'){ return; }
+  if (!L.armed) return;
   if (L.mode==='find'){
     L.tries++; const ok = midi%12 === L.target.pc;
     flash(ok); if (ok){ L.score++; addHit(midi, true); nextFind(); } else addHit(midi,false);
