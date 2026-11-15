@@ -939,9 +939,9 @@ function renderCaged(){
     if (ovDegs.length){
       const a = Math.max(0, lo-1), b = Math.min(MAX_FRET, hi+1);
       for (let s=0;s<6;s++) for (let f=a; f<=b; f++){
-        const pc = (TUNING[s]+f)%12; if (!omap[pc] || cmap[pc]) continue;
+        const pc = (TUNING[s]+f)%12; if (!omap[pc] && !cmap[pc]) continue;
         const key = s+':'+f; if (seen.has(key)) continue; seen.add(key);
-        dots.push({s,f,label:lbl(omap[pc]),cls:'ov'});
+        dots.push({s,f,label:lbl(omap[pc]||cmap[pc]),cls:'ov'});
       }
     }
     sh.frets.forEach((f,i)=>{ if (f===null) return; const s = 5-i, key = s+':'+f; const info = cmap[(TUNING[s]+f)%12];
