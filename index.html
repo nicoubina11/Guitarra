@@ -698,22 +698,41 @@ function silentWavUrl(){
   v.setUint32(24,sr,true); v.setUint32(28,sr*2,true); v.setUint16(32,2,true); v.setUint16(34,16,true); w(36,'data'); v.setUint32(40,n*2,true);
   return URL.createObjectURL(new Blob([b],{type:'audio/wav'}));
 }
-function ctx(){
-  if (!AC) { try { AC = new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'}); } catch(e){ return null; } }
-  if (AC.state!=='running') AC.resume().catch(()=>{});
+function setSession(t){ try { if (navigator.audioSession && navigator.audioSession.type !== t) navigator.audioSession.type = t; } catch(e){} }
+function micActive(){ try { return !!(L && L.on); } catch(e){ return false; } }
+function newCtx(){
+  try { if (AC && AC.state !== 'closed') AC.close().catch(()=>{}); } catch(e){}
+  try { AC = new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'}); } catch(e){ AC = null; return null; }
+  for (const k in pluckCache) delete pluckCache[k];
   return AC;
+}
+// iOS deja el audio "interrumpido" al volver de otra app, al bloquear la pantalla o al soltar el micrófono:
+// ese contexto ya no se puede reanudar, así que se crea uno nuevo dentro del toque.
+function ctx(){
+  if (!AC || AC.state === 'closed' || (AC.state === 'interrupted' && !micActive())) newCtx();
+  if (AC && AC.state !== 'running') { try { const p = AC.resume(); if (p) p.catch(()=>{}); } catch(e){} }
+  return AC;
+}
+// Ejecuta cb cuando el reloj de audio ya corre (en iOS resume() tarda unos milisegundos)
+function whenRunning(cb){
+  const ac = ctx(); if (!ac) { toast('Este navegador no permite reproducir audio.'); return; }
+  if (ac.state === 'running') { cb(ac); return; }
+  let done = false; const go = ()=>{ if (done || ac.state !== 'running') return; done = true; ac.removeEventListener('statechange', go); cb(ac); };
+  ac.addEventListener('statechange', go);
+  setTimeout(()=>{ go(); if (!done){ ac.removeEventListener('statechange', go); toast('El sonido está bloqueado. Tocá de nuevo; si sigue, subí el volumen y cerrá y abrí la app.'); } }, 1200);
 }
 // iOS/iPadOS: el audio web arranca solo dentro de un toque y respeta el modo silencio salvo que suene un <audio>
 function unlockAudio(){
-  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch(e){}
+  setSession(micActive() ? 'play-and-record' : 'playback');
   const ac = ctx(); if (!ac) return;
   if (!unlocked){
     try { const b = ac.createBuffer(1,1,22050), src = ac.createBufferSource(); src.buffer = b; src.connect(ac.destination); src.start(0); } catch(e){}
     try { silentEl = new Audio(silentWavUrl()); silentEl.loop = true; silentEl.volume = 0.01; silentEl.setAttribute('playsinline',''); const p = silentEl.play(); if (p) p.catch(()=>{}); } catch(e){}
     unlocked = true;
-    setTimeout(()=>{ if (AC && AC.state!=='running') toast('Si no escuchás nada, subí el volumen y desactivá el modo silencio del iPad.'); }, 700);
+
   }
 }
+document.addEventListener('visibilitychange', ()=>{ if (!document.hidden && silentEl && silentEl.paused) { const p = silentEl.play(); if (p) p.catch(()=>{}); } });
 ['pointerdown','touchend','click'].forEach(ev=> document.addEventListener(ev, unlockAudio, {capture:true, passive:true}));
 let toastT;
 function toast(msg){ const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(()=> t.hidden = true, 3800); }
@@ -733,14 +752,17 @@ function pluckBuffer(midi){
   pluckCache[midi] = buf; return buf;
 }
 function playMidi(midi, when=0, gain=1){
-  const ac = ctx(); if (!ac) return; const b = pluckBuffer(midi); if (!b) return;
+  const ac = ctx(); if (!ac) return;
+  if (ac.state !== 'running' && !when) { whenRunning(()=> playMidi(midi, 0, gain)); return; }
+  const b = pluckBuffer(midi); if (!b) return;
   const src = ac.createBufferSource(); src.buffer = b;
   const g = ac.createGain(); g.gain.value = gain; src.connect(g).connect(ac.destination);
   src.start(when || ac.currentTime);
 }
 let seqTimers = [];
 function playSeq(midis, gap=0.28, boardId=null){
-  const ac = ctx(); if (!ac) return; seqTimers.forEach(clearTimeout); seqTimers = [];
+  const ac0 = ctx(); if (!ac0) return; if (ac0.state !== 'running') { whenRunning(()=> playSeq(midis, gap, boardId)); return; }
+  const ac = ac0; seqTimers.forEach(clearTimeout); seqTimers = [];
   const t0 = ac.currentTime + 0.06;
   midis.forEach((m,i)=>{ playMidi(m, t0+i*gap);
     if (boardId) seqTimers.push(setTimeout(()=> lightDot(boardId, m), 60 + i*gap*1000)); });
@@ -750,7 +772,7 @@ function lightDot(boardId, midi){
   const cands = $$(`.dot[data-m="${midi}"]`, el); const d = cands.find(g=>!g.classList.contains('ghost')) || cands[0];
   if (!d) return; d.classList.add('lit'); setTimeout(()=> d.classList.remove('lit'), 260);
 }
-function strum(midis){ const ac = ctx(); if (!ac) return; const t0 = ac.currentTime+0.03; midis.forEach((m,i)=>playMidi(m,t0+i*0.035,0.7)); }
+function strum(midis){ const ac = ctx(); if (!ac) return; if (ac.state !== 'running') { whenRunning(()=> strum(midis)); return; } const t0 = ac.currentTime+0.03; midis.forEach((m,i)=>playMidi(m,t0+i*0.035,0.7)); }
 
 // ===== Diapasón SVG =====
 const FB = (()=>{
@@ -1026,7 +1048,7 @@ function clickAt(t, accent, main){
   g.gain.exponentialRampToValueAtTime(0.0001, t+0.05); o.connect(g).connect(ac.destination); o.start(t); o.stop(t+0.06);
 }
 function scheduler(){
-  const ac = ctx(); const spt = 60/M.bpm/M.sub;
+  const ac = AC; if (!ac || ac.state !== 'running') return; const spt = 60/M.bpm/M.sub;
   while (M.next < ac.currentTime + 0.12){
     const perBar = M.beats*M.sub, pos = M.tick % perBar, main = pos % M.sub === 0, beat = Math.floor(pos/M.sub);
     const accent = M.accents ? M.accents.includes(pos) : pos===0;
@@ -1040,7 +1062,7 @@ function scheduler(){
   }
 }
 function drawLoop(){
-  if (!M.on) return; const ac = ctx();
+  if (!M.on) return; const ac = AC; if (!ac) return;
   while (M.q.length && M.q[0].t <= ac.currentTime){
     const ev = M.q.shift();
     $$('#beats i').forEach((el,i)=> el.classList.toggle('on', i===ev.beat));
@@ -1056,7 +1078,13 @@ function showCount(big, small){ const el = $('#countdown'); el.hidden = false; e
 function showGo(){ const el = $('#countdown'); el.hidden = false; el.classList.add('go'); $('#cdBig').textContent = '¡Ya!'; $('#cdSmall').textContent = 'Empieza el ejercicio'; clearTimeout(goT); goT = setTimeout(()=>{ el.hidden = true; }, 900); }
 function hideCount(){ clearTimeout(goT); $('#countdown').hidden = true; }
 function countBars(){ return +($('#countSel') ? $('#countSel').value : 1); }
-function mStart(withCount){ const ac = ctx(); if (!ac) return; if (M.on) return; M.countTicks = withCount ? countBars()*M.beats*M.sub : 0; M.on=true; M.tick=0; M.q=[]; M.next = ac.currentTime+0.08; M.timer=setInterval(scheduler,25); scheduler(); drawLoop(); setPlay($('#mPlay'), true, 'Metrónomo'); }
+function mStart(withCount){
+  if (M.on) return; const ac0 = ctx(); if (!ac0) return;
+  M.countTicks = withCount ? countBars()*M.beats*M.sub : 0; M.on = true; M.tick = 0; M.q = []; setPlay($('#mPlay'), true, 'Metrónomo');
+  const gen = (M.gen = (M.gen||0) + 1);
+  whenRunning(ac=>{ if (!M.on || M.gen !== gen) return; M.next = ac.currentTime + 0.1; clearInterval(M.timer); M.timer = setInterval(scheduler,25); scheduler(); drawLoop(); });
+  setTimeout(()=>{ if (M.on && M.gen === gen && (!AC || AC.state !== 'running')) mStop(); }, 1300);
+}
 function mStop(){ M.on=false; clearInterval(M.timer); hideCount(); setPlay($('#mPlay'), false, 'Metrónomo'); $$('#beats i').forEach(el=>el.classList.remove('on')); M.listeners.forEach(fn=>fn.stop&&fn.stop()); M.listeners=[]; updateExButtons(); }
 function setBpm(v){ M.bpm = Math.max(30, Math.min(240, Math.round(v))); S.bpm=M.bpm; store.set('bpm',M.bpm); $('#bpmVal').textContent = M.bpm; $('#bpm').value = M.bpm; }
 function setMeter(beats, sub, accents){ M.beats=beats; M.sub=sub; M.accents=accents||null; $('#beats').innerHTML = '<i></i>'.repeat(beats); $('#meterSel').value = beats===6?'6':String(beats); $('#subSel').value = String(sub); }
@@ -1213,7 +1241,7 @@ function yin(buf, sr){
 }
 const L = { on:false, stream:null, analyser:null, buf:null, raf:0, stableMidi:null, stableCount:0, lastHit:null, mode:'free', target:null, seq:[], idx:0, score:0, tries:0, silent:true };
 async function micStart(){
-  const ac = ctx();
+  setSession('play-and-record'); const ac = ctx();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){ micFail('Este navegador no da acceso al micrófono.'); return; }
   try {
     L.stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:false}});
@@ -1223,12 +1251,12 @@ async function micStart(){
   setPlay($('#micBtn'), true, ''); $('#micFail').hidden = true;
   listenLoop(); if (!EXL.on) armPractice();
 }
-function micStop(){ armT.forEach(clearTimeout); L.armed=false; hideCount(); L.on=false; cancelAnimationFrame(L.raf); if (L.stream) L.stream.getTracks().forEach(t=>t.stop()); L.stream=null; setPlay($('#micBtn'), false, 'Escuchar en vivo'); }
+function micStop(){ armT.forEach(clearTimeout); L.armed=false; hideCount(); L.on=false; cancelAnimationFrame(L.raf); if (L.stream) L.stream.getTracks().forEach(t=>t.stop()); L.stream=null; setSession('playback'); setPlay($('#micBtn'), false, 'Escuchar en vivo'); }
 function micFail(msg){ $('#micFail').hidden = false; $('#micFailMsg').textContent = msg; }
 function listenLoop(){
   if (!L.on) return;
   L.analyser.getFloatTimeDomainData(L.buf);
-  const r = yin(L.buf, AC.sampleRate); onPitch(r.f, r.rms);
+  const r = yin(L.buf, L.analyser.context.sampleRate); onPitch(r.f, r.rms);
   L.raf = requestAnimationFrame(listenLoop);
 }
 function onPitch(f, rms){
